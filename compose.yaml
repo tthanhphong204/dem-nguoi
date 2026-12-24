@@ -1,0 +1,52 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    environment:
+      MODEL_PATH: ${MODEL_PATH:-/app/yolo11n.onnx}
+      MAX_IMAGE_MB: ${MAX_IMAGE_MB:-8}
+      MAX_VIDEO_MB: ${MAX_VIDEO_MB:-20}
+      MAX_VIDEO_RESULT_MB: ${MAX_VIDEO_RESULT_MB:-30}
+      MAX_VIDEO_SECONDS: ${MAX_VIDEO_SECONDS:-10}
+      MAX_VIDEO_FPS: ${MAX_VIDEO_FPS:-30}
+      MAX_VIDEO_DIMENSION: ${MAX_VIDEO_DIMENSION:-1920}
+      CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.25}
+      PERSON_CONFIDENCE_THRESHOLD: ${PERSON_CONFIDENCE_THRESHOLD:-0.50}
+      OBJECT_CONFIDENCE_THRESHOLD: ${OBJECT_CONFIDENCE_THRESHOLD:-0.35}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:8080}
+    expose:
+      - "8000"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ${VITE_API_URL:-}
+        VITE_MAX_IMAGE_MB: ${MAX_IMAGE_MB:-8}
+        VITE_MAX_VIDEO_MB: ${MAX_VIDEO_MB:-20}
+        VITE_MAX_VIDEO_SECONDS: ${MAX_VIDEO_SECONDS:-10}
+        VITE_MAX_VIDEO_FPS: ${MAX_VIDEO_FPS:-30}
+        VITE_MAX_VIDEO_DIMENSION: ${MAX_VIDEO_DIMENSION:-1920}
+        VITE_CONFIDENCE_THRESHOLD: ${CONFIDENCE_THRESHOLD:-0.25}
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-8080}:80"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    depends_on:
+      backend:
+        condition: service_healthy

@@ -1,99 +1,121 @@
 # YOLO — phát hiện đối tượng
 
-Ứng dụng nhận diện 80 lớp đối tượng COCO bằng YOLO11n đã huấn luyện sẵn. Ảnh được trả về với khung, nhãn và độ tin cậy; video được lấy mẫu một khung hình ở đầu mỗi giây trong tối đa 10 giây đầu. Backend dùng FastAPI + ONNX Runtime trên CPU, giao diện dùng React + Vite.
+Ứng dụng nhận diện 80 lớp COCO bằng YOLO11n và dùng Haar Cascade để phát hiện, ưu tiên khuôn mặt hướng gần chính diện. API trả ảnh/video MP4 đã vẽ khung, detections, độ tin cậy, số lượng và thời gian xử lý. Video được xử lý từng khung hình, giới hạn mặc định 10 giây, 30 FPS và cạnh dài 1920 px. Backend dùng FastAPI + ONNX Runtime trên CPU; giao diện dùng React + Vite.
 
 ## Kiến trúc và đường đi của dữ liệu
 
 ```text
-Trình duyệt ──tệp multipart/form-data──> Frontend / reverse proxy
-                                             │
-                                             └──HTTP──> FastAPI
-                                                          │
-                                                          ├── giải mã ảnh/video
-                                                          ├── YOLO11n ONNX
-                                                          └── JSON detections ──> Trình duyệt
+Browser -- HTTP :8080 local / HTTPS :443 Render --> Nginx or Static Site
+  |                                                  |
+  | multipart/form-data                             | HTTP :8000 (Compose private network)
+  +------------------------------------------------> FastAPI --> YOLO11n ONNX + Haar Cascade
+                                                      |
+  <-- JSON (detections + annotated media) ------------+
 ```
 
-Tệp xem trước được tạo bằng `URL.createObjectURL` ở trình duyệt. Khi bấm **Phát hiện đối tượng**, trình duyệt mới gửi tệp đến backend. Backend không lưu tệp tải lên lâu dài.
+Trong Compose, chỉ Nginx frontend được publish ra host; backend chỉ truy cập được trên network nội bộ Docker. Trên Render, trình duyệt gọi Static Site và API qua HTTPS :443. Tệp đầu vào được giữ tạm trong bộ nhớ/thư mục tạm và tự xóa sau request.
 
 | Bước | Luồng mạng cần trình bày |
 |---|---|
-| Chạy local | Trình duyệt truy cập `localhost:5173`; Vite chuyển `/api` đến `localhost:8000`. Hai tiến trình trao đổi HTTP qua loopback. `localhost` được phân giải cục bộ, không cần DNS Internet. |
-| Gửi tệp | `fetch` gửi `POST /api/detect/image` hoặc `/api/detect/video`; nội dung là `multipart/form-data` có boundary. FastAPI đọc phần `file`, giải mã bằng OpenCV, chạy ONNX rồi trả JSON. Phân biệt thời gian xử lý model với tổng thời gian trình duyệt (gồm truyền dữ liệu và chờ phản hồi). |
-| Docker Compose | Cổng host `8080` được ánh xạ vào Nginx frontend cổng `80`. Nginx tra cứu tên service `backend` bằng DNS nội bộ Docker và proxy `/api/` đến `backend:8000` trên bridge network. Trình duyệt chỉ giao tiếp cùng origin `localhost:8080`; DNS `backend` không được phân giải từ máy host. |
-| Cloud | Trình duyệt tra DNS cho domain frontend/backend. HTTPS thiết lập TLS tới dịch vụ công khai; request multipart đi tới frontend hoặc trực tiếp tới API tùy cấu hình. Bản Static Site dưới đây gọi thẳng backend khác origin, nên backend cần cho phép origin frontend qua CORS. Phản hồi JSON đi ngược lại trình duyệt. |
+| Chạy local | Trình duyệt truy cập `localhost:5173`; Vite proxy giữ nguyên `/api` và chuyển request HTTP tới `localhost:8000`. |
+| Docker Compose | Host `127.0.0.1:8080` ánh xạ tới Nginx `:80`; Nginx phân giải DNS nội bộ tên `backend` và proxy HTTP `/api/` tới `backend:8000`. Backend không publish cổng ra host. |
+| Render | Trình duyệt phân giải DNS domain frontend/backend, tạo TLS qua HTTPS :443. Static Site gọi backend khác origin; backend chỉ cho phép origin frontend cấu hình trong `ALLOWED_ORIGINS`. |
+| Upload | `POST /api/detect/image` hoặc `/api/detect/video` dùng HTTP multipart/form-data. Backend giải mã bằng OpenCV, chạy model, vẽ khung, rồi trả JSON và media mã hóa Base64. |
 
-Khi báo cáo, chỉ ra địa chỉ IP/cổng ở từng chặng, vai trò DNS, TCP/IP, HTTP, reverse proxy, NAT/port mapping và CORS. Trên cloud, TLS mã hóa payload: Wireshark thường chỉ thấy metadata như IP, cổng, thời gian và kích thước, không đọc được nội dung HTTP nếu không có giải mã TLS. Không xem các mốc `curl -w` là độ trễ riêng lẻ: các mốc đó cộng dồn từ lúc bắt đầu.
+Khi phân tích, nêu DNS, TCP/IP, HTTP, reverse proxy, port mapping và CORS. TLS mã hóa payload trên Render; Wireshark thường chỉ thấy metadata nếu không giải mã TLS. Các mốc `curl -w` là thời gian cộng dồn.
 
-## 1. Chạy backend local
+## 1. Cài công cụ
 
-Cần Python 3.11, Git, curl và các thư viện hệ thống cho OpenCV:
+Trên Windows PowerShell, cài WSL2 và Ubuntu:
+
+```powershell
+wsl --install -d Ubuntu-24.04
+```
+
+Trong Ubuntu/WSL2:
 
 ```bash
 sudo apt update
-sudo apt install -y python3.11-venv python3-pip git curl dnsutils tcpdump libgl1 libglib2.0-0
+sudo apt install -y python3 python3-venv python3-pip nodejs npm git curl dnsutils tcpdump wireshark libgl1 libglib2.0-0
+```
+
+Nếu cài Docker Engine trong Ubuntu:
+
+```bash
+sudo apt install -y docker.io docker-compose-v2
+sudo usermod -aG docker "$USER"
+newgrp docker
+```
+
+Có thể dùng Docker Desktop với WSL2 integration thay cho Docker Engine trong WSL. Kiểm tra `python3 --version`, `node --version`, `git --version`, `docker compose version` và `wireshark --version`.
+
+## 2. Chạy backend local
+
+```bash
 cd backend
-python3.11 -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements.txt -r requirements-export.txt
+pip install -r requirements-test.txt
 python export.py
 uvicorn main:app --reload --port 8000
 ```
 
-`export.py` tải YOLO11n pretrained nếu chưa có và xuất `yolo11n.onnx`. Hai file model bị loại khỏi Git; Docker tự tải/export model khi build. Mở `http://localhost:8000/docs` để xem API. Thử upload một ảnh:
+`export.py` tải weights YOLO11n nếu chưa có và xuất ONNX. Model được nạp một lần khi backend khởi động. Có thể cấu hình `MODEL_PATH`, `CONFIDENCE_THRESHOLD`, `PERSON_CONFIDENCE_THRESHOLD`, `OBJECT_CONFIDENCE_THRESHOLD`, `MAX_IMAGE_MB`, `MAX_VIDEO_MB`, `MAX_VIDEO_SECONDS`, `MAX_VIDEO_FPS`, `MAX_VIDEO_DIMENSION` và `MAX_VIDEO_RESULT_MB`. Người mặc định cần độ tin cậy tối thiểu 0.50; vật thể không phải người mặc định cần 0.35; khuôn mặt Haar chỉ được giữ khi nằm trong khu vực đầu người hoặc Haar xác nhận khuôn mặt. Khi khuôn mặt đã được xác nhận, nhãn `person` được thay bằng ưu tiên `Face/Khuôn mặt`, tránh người đeo kính râm bị hiển thị nhầm. Mở `http://localhost:8000/docs` để xem API.
 
 ```bash
-curl -v -F "file=@anh.jpg" http://localhost:8000/detect/image
+curl -v -F "file=@anh.jpg" -F "confidence_threshold=0.45" http://localhost:8000/api/detect/image
 ```
 
-API giới hạn ảnh 8 MB, video 20 MB. Video đầu vào cần là định dạng OpenCV đọc được; MP4/WebM được khuyến nghị.
+Ảnh chỉ nhận JPG/PNG; video chỉ nhận MP4. API trả 415 cho loại file không hỗ trợ, 413 khi quá giới hạn, 400/422 khi media không hợp lệ. Các file tạm được xóa sau request.
 
-## 2. Chạy frontend local
+## 3. Chạy frontend local
 
 Trong terminal khác, từ thư mục gốc:
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-Mở `http://localhost:5173`, chọn ảnh hoặc video rồi chạy nhận diện. Vite dev proxy chuyển `/api` sang backend ở cổng 8000; mở DevTools → Network để xem URL, phương thức, request payload, response JSON và thời gian.
+Mở `http://localhost:5173`, chọn JPG/PNG hoặc MP4, chỉnh ngưỡng tin cậy và chạy nhận diện. Vite chuyển `/api` tới backend `:8000`. Giao diện có preview, trạng thái xử lý, lỗi và kết quả media đã vẽ khung.
 
-## 3. Quan sát gói tin local
+## 4. Chạy test
 
-Khi backend local đang chạy, mở terminal khác:
-
-```bash
-sudo tcpdump -i lo -nn -w local.pcap port 8000
-```
-
-Gửi request bằng lệnh `curl` ở bước 1, nhấn `Ctrl+C`, rồi mở `local.pcap` trong Wireshark. Dùng bộ lọc `tcp.port == 8000`; quan sát bắt tay TCP (SYN, SYN-ACK, ACK), request POST, multipart body và phản hồi JSON. HTTP trên loopback chưa mã hóa, nên chỉ bắt gói trên máy/luồng thử nghiệm của nhóm.
-
-## 4. Chạy Docker Compose
-
-Cài Docker Engine/Compose hoặc Docker Desktop có tích hợp WSL2. Từ thư mục gốc:
+Từ thư mục `backend`, khi virtualenv đã kích hoạt:
 
 ```bash
-docker compose up --build
+python -m pytest -q
 ```
 
-Mở `http://localhost:8080`. Lệnh kiểm tra:
+Các test bao gồm health, ảnh hợp lệ có response ảnh đã annotate, loại file không hỗ trợ và kích thước vượt giới hạn.
+
+## 5. Chạy Docker Compose
+
+Từ thư mục gốc:
+
+```bash
+cp .env.example .env
+docker compose up --build -d
+```
+
+Mở `http://localhost:8080`. Chỉ cổng frontend được publish.
 
 ```bash
 docker compose ps
 docker network ls
 docker compose exec frontend getent hosts backend
 docker compose exec frontend wget -qO- http://backend:8000/health
-ss -tlnp | grep -E '8000|8080'
+docker compose logs --tail=100
 ```
 
-Muốn bắt lưu lượng Docker trên Linux, dùng `sudo tcpdump -i any -nn port 8000`; đối chiếu cổng publish của host với địa chỉ bridge/container. Docker Desktop/WSL2 có thể thêm một lớp mạng ảo nên interface quan sát và địa chỉ nguồn có thể khác Linux cài trực tiếp.
+Để dừng: `docker compose down`. Backend có health check, restart policy và không chạy bằng root.
 
-## 5. Đưa mã nguồn lên GitHub
+## 6. Đưa mã nguồn lên GitHub
 
-Tạo repository trống rồi thực hiện trong thư mục gốc:
+Tạo repository trống trên GitHub rồi thực hiện trong thư mục gốc:
 
 ```bash
 git add .
@@ -105,30 +127,37 @@ git push -u origin main
 
 Không commit `.venv`, `node_modules`, file `.pt` hoặc `.onnx`; Docker build tải weights và tạo ONNX riêng.
 
-## 6. Deploy lên Render
+## 7. Deploy lên Render
 
-Tạo hai dịch vụ từ cùng repository:
+Kết nối repository GitHub, chọn nhánh `main` và bật Auto-Deploy on Commit cho cả hai dịch vụ.
 
-1. **Backend:** New → Web Service, chọn repository; Root Directory `backend`, Runtime `Docker`. Đặt Health Check Path là `/health`. Trong Environment, đặt `ALLOWED_ORIGINS` thành URL của frontend, ví dụ `https://ten-frontend.onrender.com` (không có dấu `/` cuối). Docker image build stage cài Ultralytics/PyTorch và xuất ONNX; lần build đầu có thể lâu và cần đủ bộ nhớ build.
-2. **Frontend:** New → Static Site; Root Directory `frontend`, Build Command `npm install && npm run build`, Publish Directory `dist`. Đặt biến build-time `VITE_API_URL` bằng URL backend, ví dụ `https://ten-backend.onrender.com` (không có dấu `/` cuối).
+1. **Backend Web Service:** Root Directory `backend`, Runtime `Docker`, Health Check Path `/health`. Dockerfile dùng `PORT` do Render cung cấp. Đặt `MODEL_PATH=/app/yolo11n.onnx`, các giới hạn và `CONFIDENCE_THRESHOLD` theo nhu cầu. Đặt `ALLOWED_ORIGINS` chính xác bằng origin frontend, ví dụ `https://ten-frontend.onrender.com`, không có dấu `/` cuối và không dùng `*`.
+2. **Frontend Static Site:** Root Directory `frontend`, Build Command `npm ci && npm run build`, Publish Directory `dist`. Đặt build-time `VITE_API_URL` thành URL backend, ví dụ `https://ten-backend.onrender.com` (không thêm `/api`), cùng `VITE_MAX_IMAGE_MB`, `VITE_MAX_VIDEO_MB`, `VITE_MAX_VIDEO_SECONDS`, `VITE_MAX_VIDEO_FPS`, `VITE_MAX_VIDEO_DIMENSION` và `VITE_CONFIDENCE_THRESHOLD` khớp backend.
 
-Sau khi deploy, mở URL frontend và xác nhận trong DevTools → Network rằng request gửi trực tiếp tới domain backend bằng HTTPS và nhận JSON. Nếu trình duyệt báo CORS, kiểm tra `ALLOWED_ORIGINS` có khớp origin frontend chính xác không; sau khi đổi biến, redeploy backend. Gói miễn phí/giới hạn tài nguyên và thời gian khởi động nguội tùy nền tảng, có thể làm request đầu tiên chậm.
+Sau deploy, kiểm tra DevTools → Network để xác nhận request HTTPS tới API. Nếu đổi CORS hoặc build env, redeploy service tương ứng. Render plans có thể giới hạn CPU/RAM/thời gian xử lý video.
 
-## 7. Đo và phân tích
+### Quay lại phiên bản trước
 
-Thay domain bằng domain backend đang chạy:
+Trong Render Dashboard, mở service → Events/Deploys, chọn deploy trước đó và chọn Rollback. Có thể hoàn tác qua Git để tự deploy lại:
 
 ```bash
-dig ten-backend.onrender.com
-curl -s -o /dev/null \
-  -w 'DNS %{time_namelookup}s | TCP %{time_connect}s | TLS %{time_appconnect}s | Byte đầu %{time_starttransfer}s | Tổng %{time_total}s\n' \
-  -F "file=@anh.jpg" https://ten-backend.onrender.com/detect/image
+git revert <commit-can-hoan-tac>
+git push origin main
 ```
 
-Đo lặp lại ít nhất 5 lần với ảnh khoảng 0.5 MB, 2 MB, 8 MB. Ghi rõ phép đo đầu/cuối là cộng dồn, phân biệt DNS, kết nối, TLS, thời gian đến byte đầu và tổng thời gian. So sánh `inference_ms` trong JSON với tổng thời gian ở trình duyệt/curl; giải thích chênh lệch bằng upload, mạng, giải mã, hàng đợi và thời gian phản hồi. Có thể dùng DevTools để xem kích thước request/response và thời gian chờ.
+## 8. Bắt gói và bằng chứng mạng
+
+Trong Wireshark, chọn loopback khi chạy backend/frontend local (`tcp.port == 8000` hoặc `tcp.port == 5173`); với Compose, chọn interface loopback (`tcp.port == 8080`) hoặc bridge Docker để quan sát network nội bộ. Phân tích handshake TCP, HTTP multipart, response, port mapping và DNS service `backend`. Lưu bằng định dạng pcapng với tên `week2_<MSSV>.pcapng` và `week3_<MSSV>.pcapng`; ảnh chụp màn hình đặt tên có MSSV. Trên Render, payload được mã hóa bởi TLS.
+
+15 câu hỏi cần trả lời trong `NETWORK.md` chưa có trong repository; cần chép nguyên câu hỏi/đề bài vào trước khi có thể trả lời và gắn bằng chứng đúng cho từng câu.
 
 ## API
 
-- `GET /health` — kiểm tra backend.
-- `POST /detect/image` — multipart field `file`; trả `count`, kích thước ảnh, thời gian xử lý và `detections` gồm `class_name`, `class_id`, `conf` và `box` dạng `[x1, y1, x2, y2]` theo pixel ảnh gốc.
-- `POST /detect/video` — multipart field `file`; trả danh sách `seconds`, mỗi giây gồm số lượng và detections của khung hình mẫu, cùng `max_count`.
+- `GET /health` — health check.
+- `POST /api/detect/image` — multipart `file` + `confidence_threshold` (0..1). Trả detections, faces, counts, `inference_ms` và `annotated_image_base64` (PNG).
+- `POST /api/detect/video` — multipart `file` + `confidence_threshold` (0..1). Xử lý mọi frame MP4; trả video annotate dạng `annotated_video_base64`, số lượt phát hiện từng lớp, lượt khuôn mặt, frame count và thời gian xử lý.
+- Cả endpoint detect đều giới hạn loại/kích thước đầu vào. Ngưỡng mặc định và giới hạn có thể cấu hình qua environment. Haar Cascade hoạt động tốt nhất với khuôn mặt gần chính diện.
+
+## Sử dụng AI
+
+Có sử dụng AI assistant (Copilot SDK) để hỗ trợ chỉnh sửa mã nguồn, kiểm tra lỗi và soạn tài liệu. Người nộp cần tự chạy lại, rà soát và chịu trách nhiệm với nội dung cuối cùng.
