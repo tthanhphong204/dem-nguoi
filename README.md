@@ -1,6 +1,6 @@
 # YOLO — phát hiện đối tượng
 
-Ứng dụng nhận diện 80 lớp COCO bằng YOLO11n và dùng Haar Cascade để phát hiện, ưu tiên khuôn mặt hướng gần chính diện. API trả ảnh/video MP4 đã vẽ khung, detections, độ tin cậy, số lượng và thời gian xử lý. Video được xử lý từng khung hình, giới hạn mặc định 10 giây, 30 FPS và cạnh dài 1920 px. Backend dùng FastAPI + ONNX Runtime trên CPU; giao diện dùng React + Vite.
+Ứng dụng nhận diện 80 lớp COCO bằng YOLO11n và dùng Haar Cascade để làm nổi bật khuôn mặt hướng gần chính diện. API trả ảnh/video MP4 đã vẽ khung, detections, độ tin cậy, số lượng và thời gian suy luận. Video mặc định chạy nhận diện 2 lần/giây rồi giữ kết quả gần nhất trên các khung xen giữa; ffmpeg xuất H.264/AAC và giữ âm thanh gốc nếu có. Giới hạn video mặc định là 10 giây, 30 FPS và cạnh dài 1920 px. Backend dùng FastAPI + ONNX Runtime trên CPU; giao diện dùng React + Vite.
 
 ## Kiến trúc và đường đi của dữ liệu
 
@@ -36,7 +36,7 @@ Trong Ubuntu/WSL2:
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-venv python3-pip nodejs npm git curl dnsutils tcpdump wireshark libgl1 libglib2.0-0
+sudo apt install -y python3 python3-venv python3-pip nodejs npm git curl dnsutils tcpdump wireshark libgl1 libglib2.0-0 ffmpeg
 ```
 
 Nếu cài Docker Engine trong Ubuntu:
@@ -53,16 +53,22 @@ Có thể dùng Docker Desktop với WSL2 integration thay cho Docker Engine tro
 
 ```bash
 cd backend
+# Xuất model trong môi trường riêng: Ultralytics có thể cài OpenCV khác với backend.
+python3 -m venv .venv-export
+source .venv-export/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements-export.txt
+python export.py
+deactivate
+
+# Backend dùng môi trường chỉ cài các dependency runtime đã khóa phù hợp.
 python3 -m venv .venv
 source .venv/bin/activate
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-pip install -r requirements.txt -r requirements-export.txt
-pip install -r requirements-test.txt
-python export.py
+pip install -r requirements.txt -r requirements-test.txt
 uvicorn main:app --reload --port 8000
 ```
 
-`export.py` tải weights YOLO11n nếu chưa có và xuất ONNX. Model được nạp một lần khi backend khởi động. Có thể cấu hình `MODEL_PATH`, `CONFIDENCE_THRESHOLD`, `PERSON_CONFIDENCE_THRESHOLD`, `OBJECT_CONFIDENCE_THRESHOLD`, `MAX_IMAGE_MB`, `MAX_VIDEO_MB`, `MAX_VIDEO_SECONDS`, `MAX_VIDEO_FPS`, `MAX_VIDEO_DIMENSION` và `MAX_VIDEO_RESULT_MB`. Người mặc định cần độ tin cậy tối thiểu 0.50; vật thể không phải người mặc định cần 0.35; khuôn mặt Haar chỉ được giữ khi nằm trong khu vực đầu người hoặc Haar xác nhận khuôn mặt. Khi khuôn mặt đã được xác nhận, nhãn `person` được thay bằng ưu tiên `Face/Khuôn mặt`, tránh người đeo kính râm bị hiển thị nhầm. Mở `http://localhost:8000/docs` để xem API.
+`export.py` tải weights YOLO11n nếu chưa có và xuất ONNX. Giữ bước export trong `.venv-export` để dependency OpenCV do Ultralytics cài không ghi đè OpenCV runtime của backend. Model được nạp một lần khi backend khởi động. Có thể cấu hình `MODEL_PATH`, `CONFIDENCE_THRESHOLD`, `VIDEO_INFERENCE_FPS`, `MAX_IMAGE_MB`, `MAX_VIDEO_MB`, `MAX_VIDEO_SECONDS`, `MAX_VIDEO_FPS`, `MAX_VIDEO_DIMENSION` và `MAX_VIDEO_RESULT_MB`. Ngưỡng trên giao diện áp dụng trực tiếp cho mọi lớp. Khuôn mặt được vẽ làm nổi bật nhưng không xóa nhãn/người khỏi detections hay số đếm; một phát hiện Haar đơn lẻ cũng được giữ lại. Cài `ffmpeg` trên máy chạy backend để mã hóa video kết quả và ghép lại âm thanh gốc.
 
 ```bash
 curl -v -F "file=@anh.jpg" -F "confidence_threshold=0.45" http://localhost:8000/api/detect/image
@@ -90,7 +96,7 @@ Từ thư mục `backend`, khi virtualenv đã kích hoạt:
 python -m pytest -q
 ```
 
-Các test bao gồm health, ảnh hợp lệ có response ảnh đã annotate, loại file không hỗ trợ và kích thước vượt giới hạn.
+Các test bao gồm health, ảnh hợp lệ, validation upload, giữ người và khuôn mặt trong kết quả, ngưỡng tin cậy, lấy mẫu suy luận video và lệnh đóng gói MP4.
 
 ## 5. Chạy Docker Compose
 
@@ -131,7 +137,7 @@ Không commit `.venv`, `node_modules`, file `.pt` hoặc `.onnx`; Docker build t
 
 Kết nối repository GitHub, chọn nhánh `main` và bật Auto-Deploy on Commit cho cả hai dịch vụ.
 
-1. **Backend Web Service:** Root Directory `backend`, Runtime `Docker`, Health Check Path `/health`. Dockerfile dùng `PORT` do Render cung cấp. Đặt `MODEL_PATH=/app/yolo11n.onnx`, các giới hạn và `CONFIDENCE_THRESHOLD` theo nhu cầu. Đặt `ALLOWED_ORIGINS` chính xác bằng origin frontend, ví dụ `https://ten-frontend.onrender.com`, không có dấu `/` cuối và không dùng `*`.
+1. **Backend Web Service:** Root Directory `backend`, Runtime `Docker`, Health Check Path `/health`. Dockerfile dùng `PORT` do Render cung cấp và cài ffmpeg. Đặt `MODEL_PATH=/app/yolo11n.onnx`, các giới hạn, `CONFIDENCE_THRESHOLD` và `VIDEO_INFERENCE_FPS` (mặc định 2) theo nhu cầu. Đặt `ALLOWED_ORIGINS` chính xác bằng origin frontend, ví dụ `https://ten-frontend.onrender.com`, không có dấu `/` cuối và không dùng `*`.
 2. **Frontend Static Site:** Root Directory `frontend`, Build Command `npm ci && npm run build`, Publish Directory `dist`. Đặt build-time `VITE_API_URL` thành URL backend, ví dụ `https://ten-backend.onrender.com` (không thêm `/api`), cùng `VITE_MAX_IMAGE_MB`, `VITE_MAX_VIDEO_MB`, `VITE_MAX_VIDEO_SECONDS`, `VITE_MAX_VIDEO_FPS`, `VITE_MAX_VIDEO_DIMENSION` và `VITE_CONFIDENCE_THRESHOLD` khớp backend.
 
 Sau deploy, kiểm tra DevTools → Network để xác nhận request HTTPS tới API. Nếu đổi CORS hoặc build env, redeploy service tương ứng. Render plans có thể giới hạn CPU/RAM/thời gian xử lý video.
@@ -155,7 +161,7 @@ Trong Wireshark, chọn loopback khi chạy backend/frontend local (`tcp.port ==
 
 - `GET /health` — health check.
 - `POST /api/detect/image` — multipart `file` + `confidence_threshold` (0..1). Trả detections, faces, counts, `inference_ms` và `annotated_image_base64` (PNG).
-- `POST /api/detect/video` — multipart `file` + `confidence_threshold` (0..1). Xử lý mọi frame MP4; trả video annotate dạng `annotated_video_base64`, số lượt phát hiện từng lớp, lượt khuôn mặt, frame count và thời gian xử lý.
+- `POST /api/detect/video` — multipart `file` + `confidence_threshold` (0..1). Ghi toàn bộ frame MP4 nhưng chỉ chạy model/cascade theo `VIDEO_INFERENCE_FPS` (mặc định 2); các frame khác giữ kết quả gần nhất. Trả `annotated_video_base64` dạng H.264/AAC, âm thanh gốc nếu có, số lượt phát hiện trên frame suy luận, `inference_frames`, `inference_fps`, tổng `frames_processed` và thời gian suy luận.
 - Cả endpoint detect đều giới hạn loại/kích thước đầu vào. Ngưỡng mặc định và giới hạn có thể cấu hình qua environment. Haar Cascade hoạt động tốt nhất với khuôn mặt gần chính diện.
 
 ## Sử dụng AI

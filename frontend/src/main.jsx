@@ -134,7 +134,7 @@ function App() {
           {' '}{MAX_VIDEO_FPS} FPS, cạnh tối đa {MAX_VIDEO_DIMENSION} px
         </p>
         <label className="confidence-control" htmlFor="confidence">
-          <span>Ngưỡng tin cậy YOLO <strong>{(confidence / 100).toFixed(2)}</strong></span>
+          <span>Ngưỡng tin cậy <strong>{(confidence / 100).toFixed(2)}</strong></span>
           <input
             id="confidence"
             type="range"
@@ -196,7 +196,8 @@ function App() {
                   <div className="eyebrow">KẾT QUẢ VIDEO</div>
                   <h2>Đã xử lý <span>{result.frames_processed}</span> khung hình</h2>
                   <p className="face-summary">
-                    {result.face_count} lượt phát hiện khuôn mặt · tối đa {result.max_count} vật thể/khung hình
+                    Phân tích {result.inference_frames} khung ({result.inference_fps} FPS); khung xen giữa giữ kết quả gần nhất.
+                    {' '}{result.face_count} lượt phát hiện khuôn mặt · tối đa {result.max_count} vật thể/khung phân tích
                   </p>
                 </div>
                 <div className="timing">

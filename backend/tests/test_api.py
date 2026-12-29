@@ -63,8 +63,8 @@ def test_detect_image_returns_detections_and_annotated_png(client, monkeypatch):
 
     assert response.status_code == 200
     result = response.json()
-    assert result["count"] == 0
-    assert result["detections"] == []
+    assert result["count"] == 1
+    assert result["detections"] == [expected_detection]
     assert result["face_count"] == 1
     assert result["annotated_image_mime"] == "image/png"
     decoded = cv2.imdecode(
@@ -109,18 +109,51 @@ def test_face_is_kept_only_inside_a_person_box():
     ) == faces
 
 
-def test_confirmed_face_replaces_person_label():
+def test_confirmed_face_keeps_person_detection():
     person = {"class_name": "person", "box": [20, 20, 100, 160], "conf": 0.9}
     face = {"box": [40, 30, 70, 65]}
 
     detections, faces = main.prioritize_faces([person], [face])
 
-    assert detections == []
+    assert detections == [person]
     assert faces == [face]
 
 
-def test_detect_video_processes_every_frame_and_returns_annotated_mp4(client, monkeypatch):
-    frames = [np.zeros((48, 64, 3), dtype=np.uint8) for _ in range(3)]
+def test_single_haar_face_candidate_is_not_discarded(monkeypatch):
+    class OneFaceCascade:
+        def detectMultiScale(self, *args, **kwargs):
+            return np.array([[10, 10, 50, 50]])
+
+    class NoEyeCascade:
+        def empty(self):
+            return True
+
+    monkeypatch.setattr(main, "face_cascades", [OneFaceCascade()])
+    monkeypatch.setattr(main, "glasses_cascade", NoEyeCascade())
+
+    assert len(main.detect_faces(np.zeros((100, 100, 3), dtype=np.uint8))) == 1
+
+
+def test_confidence_slider_threshold_applies_to_people(monkeypatch):
+    class OneDetectionSession:
+        def get_inputs(self):
+            return [type("Input", (), {"name": "images"})()]
+
+        def run(self, outputs, inputs):
+            predictions = np.zeros((1, 84, 1), dtype=np.float32)
+            predictions[0, :4, 0] = [320, 320, 100, 100]
+            predictions[0, 4, 0] = 0.4
+            return [predictions]
+
+    monkeypatch.setattr(main, "session", OneDetectionSession())
+    image = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    assert len(main.detect(image, 0.3)) == 1
+    assert main.detect(image, 0.5) == []
+
+
+def test_detect_video_samples_inference_and_returns_browser_compatible_mp4(client, monkeypatch):
+    frames = [np.zeros((48, 64, 3), dtype=np.uint8) for _ in range(60)]
 
     class FakeCapture:
         def __init__(self, path):
@@ -131,7 +164,7 @@ def test_detect_video_processes_every_frame_and_returns_annotated_mp4(client, mo
 
         def get(self, prop):
             return {
-                cv2.CAP_PROP_FPS: 1,
+                cv2.CAP_PROP_FPS: 30,
                 cv2.CAP_PROP_FRAME_WIDTH: 64,
                 cv2.CAP_PROP_FRAME_HEIGHT: 48,
                 cv2.CAP_PROP_FRAME_COUNT: len(frames),
@@ -164,6 +197,14 @@ def test_detect_video_processes_every_frame_and_returns_annotated_mp4(client, mo
     monkeypatch.setattr(main.cv2, "VideoCapture", FakeCapture)
     monkeypatch.setattr(main.cv2, "VideoWriter", FakeWriter)
     monkeypatch.setattr(main.cv2, "VideoWriter_fourcc", lambda *args: 0)
+
+    def fake_ffmpeg(command, **kwargs):
+        assert command[command.index("-map") + 1] == "1:v:0"
+        assert command[command.index("-map", command.index("-map") + 1) + 1] == "0:a?"
+        assert command[command.index("-c:v") + 1] == "libx264"
+        Path(command[-1]).write_bytes(b"fake-mp4")
+
+    monkeypatch.setattr(main.subprocess, "run", fake_ffmpeg)
     monkeypatch.setattr(
         main,
         "detect",
@@ -183,7 +224,9 @@ def test_detect_video_processes_every_frame_and_returns_annotated_mp4(client, mo
 
     assert response.status_code == 200
     result = response.json()
-    assert result["frames_processed"] == 3
-    assert result["face_count"] == 3
-    assert result["counts"] == []
+    assert result["frames_processed"] == 60
+    assert result["inference_frames"] == 4
+    assert result["inference_fps"] == 2
+    assert result["face_count"] == 4
+    assert result["counts"] == [{"class_name": "person", "count": 4}]
     assert base64.b64decode(result["annotated_video_base64"]) == b"fake-mp4"

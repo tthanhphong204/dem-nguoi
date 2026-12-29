@@ -1,6 +1,7 @@
 import base64
 import math
 import os
+import subprocess
 import tempfile
 import time
 from collections import Counter
@@ -17,6 +18,7 @@ MAX_VIDEO_MB = int(os.getenv("MAX_VIDEO_MB", "20"))
 MAX_VIDEO_RESULT_MB = int(os.getenv("MAX_VIDEO_RESULT_MB", "30"))
 MAX_VIDEO_SECONDS = int(os.getenv("MAX_VIDEO_SECONDS", "10"))
 MAX_VIDEO_FPS = int(os.getenv("MAX_VIDEO_FPS", "30"))
+VIDEO_INFERENCE_FPS = float(os.getenv("VIDEO_INFERENCE_FPS", "2"))
 MAX_VIDEO_DIMENSION = int(os.getenv("MAX_VIDEO_DIMENSION", "1920"))
 MAX_IMAGE = MAX_IMAGE_MB * 1024 * 1024
 MAX_VIDEO = MAX_VIDEO_MB * 1024 * 1024
@@ -24,14 +26,6 @@ MAX_VIDEO_RESULT = MAX_VIDEO_RESULT_MB * 1024 * 1024
 MAX_VIDEO_FRAMES = MAX_VIDEO_SECONDS * MAX_VIDEO_FPS
 CONFIDENCE_THRESHOLD = float(os.getenv("CONFIDENCE_THRESHOLD", "0.25"))
 IOU_THRESHOLD = 0.45
-PERSON_CONFIDENCE_THRESHOLD = max(
-    CONFIDENCE_THRESHOLD,
-    float(os.getenv("PERSON_CONFIDENCE_THRESHOLD", "0.50")),
-)
-OBJECT_CONFIDENCE_THRESHOLD = max(
-    CONFIDENCE_THRESHOLD,
-    float(os.getenv("OBJECT_CONFIDENCE_THRESHOLD", "0.35")),
-)
 if min(
     MAX_IMAGE_MB,
     MAX_VIDEO_MB,
@@ -43,16 +37,8 @@ if min(
     raise RuntimeError("Cac gioi han upload/video phai lon hon 0")
 if not math.isfinite(CONFIDENCE_THRESHOLD) or not 0 <= CONFIDENCE_THRESHOLD <= 1:
     raise RuntimeError("CONFIDENCE_THRESHOLD phai nam trong khoang 0..1")
-if (
-    not math.isfinite(PERSON_CONFIDENCE_THRESHOLD)
-    or not 0 <= PERSON_CONFIDENCE_THRESHOLD <= 1
-):
-    raise RuntimeError("PERSON_CONFIDENCE_THRESHOLD phai nam trong khoang 0..1")
-if (
-    not math.isfinite(OBJECT_CONFIDENCE_THRESHOLD)
-    or not 0 <= OBJECT_CONFIDENCE_THRESHOLD <= 1
-):
-    raise RuntimeError("OBJECT_CONFIDENCE_THRESHOLD phai nam trong khoang 0..1")
+if not math.isfinite(VIDEO_INFERENCE_FPS) or VIDEO_INFERENCE_FPS <= 0:
+    raise RuntimeError("VIDEO_INFERENCE_FPS phai lon hon 0")
 COCO_CLASSES = (
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train",
     "truck", "boat", "traffic light", "fire hydrant", "stop sign",
@@ -103,6 +89,9 @@ for cascade_name in face_cascade_names:
     if cascade.empty():
         raise RuntimeError(f"Khong the tai Haar Cascade: {cascade_name}")
     face_cascades.append(cascade)
+glasses_cascade = cv2.CascadeClassifier(
+    os.path.join(cv2.data.haarcascades, "haarcascade_eye_tree_eyeglasses.xml")
+)
 
 
 def detect(img, confidence_threshold=CONFIDENCE_THRESHOLD):
@@ -130,13 +119,8 @@ def detect(img, confidence_threshold=CONFIDENCE_THRESHOLD):
     candidates = []
 
     for class_id in np.unique(class_ids):
-        required_confidence = (
-            max(confidence_threshold, PERSON_CONFIDENCE_THRESHOLD)
-            if class_id == 0
-            else max(confidence_threshold, OBJECT_CONFIDENCE_THRESHOLD)
-        )
         selected = np.flatnonzero(
-            (class_ids == class_id) & (scores >= required_confidence)
+            (class_ids == class_id) & (scores >= confidence_threshold)
         )
         if not len(selected):
             continue
@@ -191,9 +175,6 @@ def detect_faces(img):
         )
         raw_boxes.extend(boxes)
 
-    glasses_cascade = cv2.CascadeClassifier(
-        os.path.join(cv2.data.haarcascades, "haarcascade_eye_tree_eyeglasses.xml")
-    )
     if not glasses_cascade.empty():
         eye_boxes = glasses_cascade.detectMultiScale(
             gray,
@@ -212,7 +193,7 @@ def detect_faces(img):
         return []
 
     rects = [[int(x), int(y), int(width), int(height)] for x, y, width, height in raw_boxes]
-    kept = cv2.groupRectangles(rects, groupThreshold=1, eps=0.25)
+    kept = cv2.groupRectangles(rects * 2, groupThreshold=1, eps=0.25)
     if isinstance(kept, tuple):
         kept = kept[0]
     faces = []
@@ -260,27 +241,9 @@ def filter_faces_inside_people(detections, faces):
 
 
 def prioritize_faces(detections, faces):
-    """Replace confirmed person detections with face detections."""
+    """Keep people in the object count and return matching faces for emphasis."""
     matched_faces = filter_faces_inside_people(detections, faces)
-    if not matched_faces:
-        return detections, []
-
-    other_detections = []
-    for detection in detections:
-        if detection["class_name"] != "person":
-            other_detections.append(detection)
-            continue
-        px1, py1, px2, py2 = detection["box"]
-        contains_face = any(
-            px1 <= (face["box"][0] + face["box"][2]) / 2 <= px2
-            and py1 - (py2 - py1) * 0.25
-            <= (face["box"][1] + face["box"][3]) / 2
-            <= py2
-            for face in matched_faces
-        )
-        if not contains_face:
-            other_detections.append(detection)
-    return other_detections, matched_faces
+    return detections, matched_faces
 
 
 def draw_detections(img, detections, faces):
@@ -385,7 +348,8 @@ def detect_video(
     data = read_limited(file, MAX_VIDEO)
     with tempfile.TemporaryDirectory() as tmp_dir:
         input_path = os.path.join(tmp_dir, "input.mp4")
-        output_path = os.path.join(tmp_dir, "annotated.mp4")
+        intermediate_path = os.path.join(tmp_dir, "annotated.mp4")
+        output_path = os.path.join(tmp_dir, "browser-compatible.mp4")
         with open(input_path, "wb") as tmp:
             tmp.write(data)
         cap = cv2.VideoCapture(input_path)
@@ -417,7 +381,7 @@ def detect_video(
                 raise HTTPException(413, f"Video dai hon {MAX_VIDEO_SECONDS} giay")
 
             writer = cv2.VideoWriter(
-                output_path,
+                intermediate_path,
                 cv2.VideoWriter_fourcc(*"mp4v"),
                 fps,
                 (width, height),
@@ -428,7 +392,11 @@ def detect_video(
             frame_counts = Counter()
             face_count = 0
             frames_processed = 0
+            inference_frames = 0
             max_count = 0
+            frame_stride = max(1, round(fps / VIDEO_INFERENCE_FPS))
+            detections = []
+            faces = []
             while True:
                 ok, frame = cap.read()
                 if not ok:
@@ -437,12 +405,14 @@ def detect_video(
                     raise HTTPException(413, "Video vuot qua gioi han so khung hinh")
                 if frame.shape[1] != width or frame.shape[0] != height:
                     raise HTTPException(422, "Kich thuoc khung hinh video khong dong nhat")
-                detections = detect(frame, confidence_threshold)
-                detections, faces = prioritize_faces(detections, detect_faces(frame))
+                if frames_processed % frame_stride == 0:
+                    detections = detect(frame, confidence_threshold)
+                    detections, faces = prioritize_faces(detections, detect_faces(frame))
+                    frame_counts.update(detection["class_name"] for detection in detections)
+                    face_count += len(faces)
+                    max_count = max(max_count, len(detections))
+                    inference_frames += 1
                 writer.write(draw_detections(frame, detections, faces))
-                frame_counts.update(detection["class_name"] for detection in detections)
-                face_count += len(faces)
-                max_count = max(max_count, len(detections))
                 frames_processed += 1
             inference_ms = round((time.perf_counter() - start) * 1000)
         finally:
@@ -451,8 +421,35 @@ def detect_video(
                 writer.release()
         if frames_processed == 0:
             raise HTTPException(400, "Video khong co khung hinh hop le")
-        if not os.path.exists(output_path):
+        if not os.path.exists(intermediate_path):
             raise HTTPException(500, "Khong tao duoc video ket qua")
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y",
+                    "-i", input_path,
+                    "-i", intermediate_path,
+                    "-map", "1:v:0",
+                    "-map", "0:a?",
+                    "-c:v", "libx264",
+                    "-preset", "ultrafast",
+                    "-crf", "23",
+                    "-pix_fmt", "yuv420p",
+                    "-c:a", "aac",
+                    "-b:a", "128k",
+                    "-movflags", "+faststart",
+                    output_path,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except FileNotFoundError as error:
+            raise HTTPException(500, "Can cai ffmpeg de tao video ket qua") from error
+        except subprocess.CalledProcessError as error:
+            raise HTTPException(500, "Khong the chuyen ma video MP4 ket qua") from error
+        if not os.path.exists(output_path):
+            raise HTTPException(500, "Khong tao duoc video MP4 ket qua")
         output_size = os.path.getsize(output_path)
         if output_size == 0:
             raise HTTPException(500, "Video ket qua rong")
@@ -465,6 +462,8 @@ def detect_video(
             annotated_video = base64.b64encode(output.read()).decode("ascii")
     return {
         "frames_processed": frames_processed,
+        "inference_frames": inference_frames,
+        "inference_fps": round(inference_frames / (frames_processed / fps), 2),
         "fps": round(fps, 2),
         "width": width,
         "height": height,
