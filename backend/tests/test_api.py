@@ -41,6 +41,13 @@ def test_health(client):
     assert response.json() == {"status": "ok"}
 
 
+def test_root_redirects_to_frontend(client):
+    response = client.get("/", follow_redirects=False)
+
+    assert response.status_code == 307
+    assert response.headers["location"] == main.FRONTEND_URL
+
+
 def test_detect_image_returns_detections_and_annotated_png(client, monkeypatch):
     expected_detection = {
         "box": [1, 2, 20, 30],

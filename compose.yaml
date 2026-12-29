@@ -4,6 +4,7 @@ services:
       context: ./backend
     environment:
       MODEL_PATH: ${MODEL_PATH:-/app/yolo11n.onnx}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:8080}
       MAX_IMAGE_MB: ${MAX_IMAGE_MB:-8}
       MAX_VIDEO_MB: ${MAX_VIDEO_MB:-20}
       MAX_VIDEO_RESULT_MB: ${MAX_VIDEO_RESULT_MB:-30}

@@ -87,6 +87,7 @@ npm run dev
 ```
 
 Mở `http://localhost:5173`, chọn JPG/PNG hoặc MP4, chỉnh ngưỡng tin cậy và chạy nhận diện. Vite chuyển `/api` tới backend `:8000`. Giao diện có preview, trạng thái xử lý, lỗi và kết quả media đã vẽ khung.
+Khi mở `http://localhost:8000`, backend tự chuyển hướng sang giao diện frontend. `/health` vẫn là health check của API.
 
 ## 4. Chạy test
 
@@ -137,7 +138,7 @@ Không commit `.venv`, `node_modules`, file `.pt` hoặc `.onnx`; Docker build t
 
 Kết nối repository GitHub, chọn nhánh `main` và bật Auto-Deploy on Commit cho cả hai dịch vụ.
 
-1. **Backend Web Service:** Root Directory `backend`, Runtime `Docker`, Health Check Path `/health`. Dockerfile dùng `PORT` do Render cung cấp và cài ffmpeg. Đặt `MODEL_PATH=/app/yolo11n.onnx`, các giới hạn, `CONFIDENCE_THRESHOLD` và `VIDEO_INFERENCE_FPS` (mặc định 2) theo nhu cầu. Đặt `ALLOWED_ORIGINS` chính xác bằng origin frontend, ví dụ `https://ten-frontend.onrender.com`, không có dấu `/` cuối và không dùng `*`.
+1. **Backend Web Service:** Root Directory `backend`, Runtime `Docker`, Health Check Path `/health`. Dockerfile dùng `PORT` do Render cung cấp và cài ffmpeg. Đặt `MODEL_PATH=/app/yolo11n.onnx`, `FRONTEND_URL` bằng URL frontend, các giới hạn, `CONFIDENCE_THRESHOLD` và `VIDEO_INFERENCE_FPS` (mặc định 2) theo nhu cầu. Đặt `ALLOWED_ORIGINS` chính xác bằng origin frontend, ví dụ `https://ten-frontend.onrender.com`, không có dấu `/` cuối và không dùng `*`.
 2. **Frontend Static Site:** Root Directory `frontend`, Build Command `npm ci && npm run build`, Publish Directory `dist`. Đặt build-time `VITE_API_URL` thành URL backend, ví dụ `https://ten-backend.onrender.com` (không thêm `/api`), cùng `VITE_MAX_IMAGE_MB`, `VITE_MAX_VIDEO_MB`, `VITE_MAX_VIDEO_SECONDS`, `VITE_MAX_VIDEO_FPS`, `VITE_MAX_VIDEO_DIMENSION` và `VITE_CONFIDENCE_THRESHOLD` khớp backend.
 
 Sau deploy, kiểm tra DevTools → Network để xác nhận request HTTPS tới API. Nếu đổi CORS hoặc build env, redeploy service tương ứng. Render plans có thể giới hạn CPU/RAM/thời gian xử lý video.

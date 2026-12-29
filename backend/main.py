@@ -11,8 +11,10 @@ import numpy as np
 import onnxruntime as ort
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 
 MODEL_PATH = os.getenv("MODEL_PATH", "yolo11n.onnx")
+FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
 MAX_IMAGE_MB = int(os.getenv("MAX_IMAGE_MB", "8"))
 MAX_VIDEO_MB = int(os.getenv("MAX_VIDEO_MB", "20"))
 MAX_VIDEO_RESULT_MB = int(os.getenv("MAX_VIDEO_RESULT_MB", "30"))
@@ -306,6 +308,11 @@ def read_limited(file, limit):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/", include_in_schema=False)
+def home():
+    return RedirectResponse(FRONTEND_URL)
 
 
 @app.post("/api/detect/image")
