@@ -61,7 +61,6 @@ def test_detect_image_returns_detections_and_annotated_png(client, monkeypatch):
         return [expected_detection]
 
     monkeypatch.setattr(main, "detect", fake_detect)
-    monkeypatch.setattr(main, "detect_faces", lambda image: [{"box": [2, 3, 10, 12]}])
     response = client.post(
         "/api/detect/image",
         files={"file": ("sample.png", png_bytes(), "image/png")},
@@ -72,7 +71,8 @@ def test_detect_image_returns_detections_and_annotated_png(client, monkeypatch):
     result = response.json()
     assert result["count"] == 1
     assert result["detections"] == [expected_detection]
-    assert result["face_count"] == 1
+    assert "faces" not in result
+    assert "face_count" not in result
     assert result["annotated_image_mime"] == "image/png"
     decoded = cv2.imdecode(
         np.frombuffer(
@@ -102,43 +102,6 @@ def test_rejects_oversized_image(client, monkeypatch):
     )
 
     assert response.status_code == 413
-
-
-def test_face_is_kept_only_inside_a_person_box():
-    people = [{"class_name": "person", "box": [20, 20, 100, 160]}]
-    faces = [{"box": [40, 30, 70, 65]}]
-
-    assert main.filter_faces_inside_people(people, faces) == faces
-
-    assert main.filter_faces_inside_people(
-        [{"class_name": "chair", "box": [20, 20, 100, 160]}],
-        faces,
-    ) == faces
-
-
-def test_confirmed_face_keeps_person_detection():
-    person = {"class_name": "person", "box": [20, 20, 100, 160], "conf": 0.9}
-    face = {"box": [40, 30, 70, 65]}
-
-    detections, faces = main.prioritize_faces([person], [face])
-
-    assert detections == [person]
-    assert faces == [face]
-
-
-def test_single_haar_face_candidate_is_not_discarded(monkeypatch):
-    class OneFaceCascade:
-        def detectMultiScale(self, *args, **kwargs):
-            return np.array([[10, 10, 50, 50]])
-
-    class NoEyeCascade:
-        def empty(self):
-            return True
-
-    monkeypatch.setattr(main, "face_cascades", [OneFaceCascade()])
-    monkeypatch.setattr(main, "glasses_cascade", NoEyeCascade())
-
-    assert len(main.detect_faces(np.zeros((100, 100, 3), dtype=np.uint8))) == 1
 
 
 def test_confidence_slider_threshold_applies_to_people(monkeypatch):
@@ -222,8 +185,6 @@ def test_detect_video_samples_inference_and_returns_browser_compatible_mp4(clien
             "conf": 0.9,
         }],
     )
-    monkeypatch.setattr(main, "detect_faces", lambda image: [{"box": [2, 3, 10, 12]}])
-
     response = client.post(
         "/api/detect/video",
         files={"file": ("sample.mp4", b"input-video", "video/mp4")},
@@ -234,6 +195,5 @@ def test_detect_video_samples_inference_and_returns_browser_compatible_mp4(clien
     assert result["frames_processed"] == 60
     assert result["inference_frames"] == 4
     assert result["inference_fps"] == 2
-    assert result["face_count"] == 4
     assert result["counts"] == [{"class_name": "person", "count": 4}]
     assert base64.b64decode(result["annotated_video_base64"]) == b"fake-mp4"

@@ -78,26 +78,8 @@ SIZE = 640
 options = ort.SessionOptions()
 options.intra_op_num_threads = 1
 session = ort.InferenceSession(MODEL_PATH, options, providers=["CPUExecutionProvider"])
-face_cascade_names = (
-    "haarcascade_frontalface_default.xml",
-    "haarcascade_frontalface_alt2.xml",
-    "haarcascade_frontalface_alt.xml",
-    "haarcascade_frontalface_alt_tree.xml",
-    "haarcascade_profileface.xml",
-)
-face_cascades = []
-for cascade_name in face_cascade_names:
-    cascade = cv2.CascadeClassifier(os.path.join(cv2.data.haarcascades, cascade_name))
-    if cascade.empty():
-        raise RuntimeError(f"Khong the tai Haar Cascade: {cascade_name}")
-    face_cascades.append(cascade)
-glasses_cascade = cv2.CascadeClassifier(
-    os.path.join(cv2.data.haarcascades, "haarcascade_eye_tree_eyeglasses.xml")
-)
-
-
 def detect(img, confidence_threshold=CONFIDENCE_THRESHOLD):
-    """Return COCO detections with boxes mapped to the original image."""
+    """Return person detections only, with boxes mapped to the original image."""
     h, w = img.shape[:2]
     scale = SIZE / max(h, w)
     nw, nh = round(w * scale), round(h * scale)
@@ -120,7 +102,10 @@ def detect(img, confidence_threshold=CONFIDENCE_THRESHOLD):
     scores = class_scores.max(axis=1)
     candidates = []
 
+    person_class_id = COCO_CLASSES.index("person")
     for class_id in np.unique(class_ids):
+        if int(class_id) != person_class_id:
+            continue
         selected = np.flatnonzero(
             (class_ids == class_id) & (scores >= confidence_threshold)
         )
@@ -159,96 +144,7 @@ def detect(img, confidence_threshold=CONFIDENCE_THRESHOLD):
     return detections
 
 
-def detect_faces(img):
-    """Return frontal face boxes mapped to the original image."""
-    h, w = img.shape[:2]
-    scale = min(1.0, 1280 / max(h, w))
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    if scale < 1:
-        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-    gray = cv2.equalizeHist(gray)
-    raw_boxes = []
-    for cascade in face_cascades:
-        boxes = cascade.detectMultiScale(
-            gray,
-            scaleFactor=1.05,
-            minNeighbors=4,
-            minSize=(18, 18),
-        )
-        raw_boxes.extend(boxes)
-
-    if not glasses_cascade.empty():
-        eye_boxes = glasses_cascade.detectMultiScale(
-            gray,
-            scaleFactor=1.05,
-            minNeighbors=3,
-            minSize=(16, 16),
-        )
-        for ex, ey, ew, eh in eye_boxes:
-            raw_boxes.append((
-                max(0, int(ex - ew * 1.2)),
-                max(0, int(ey - eh * 1.8)),
-                int(ew * 3.4),
-                int(eh * 3.4),
-            ))
-    if not len(raw_boxes):
-        return []
-
-    rects = [[int(x), int(y), int(width), int(height)] for x, y, width, height in raw_boxes]
-    kept = cv2.groupRectangles(rects * 2, groupThreshold=1, eps=0.25)
-    if isinstance(kept, tuple):
-        kept = kept[0]
-    faces = []
-    for x, y, width, height in kept:
-        faces.append({
-            "box": [
-                max(0, int(round(x / scale))),
-                max(0, int(round(y / scale))),
-                min(w, int(round((x + width) / scale))),
-                min(h, int(round((y + height) / scale))),
-            ]
-        })
-    faces.sort(key=lambda face: face["box"][1])
-    return faces
-
-
-def filter_faces_inside_people(detections, faces):
-    """Keep Haar faces that are likely frontal, even if YOLO missed the person."""
-    person_boxes = [
-        detection["box"]
-        for detection in detections
-        if detection["class_name"] == "person"
-    ]
-    if not person_boxes:
-        return faces
-
-    matched = []
-    for face in faces:
-        fx1, fy1, fx2, fy2 = face["box"]
-        face_cx = (fx1 + fx2) / 2
-        face_cy = (fy1 + fy2) / 2
-        face_width = fx2 - fx1
-        face_height = fy2 - fy1
-        for px1, py1, px2, py2 in person_boxes:
-            inside = (
-                px1 <= face_cx <= px2
-                and py1 - (py2 - py1) * 0.25 <= face_cy <= py2
-                and face_width >= 4
-                and face_height >= 4
-            )
-            if inside:
-                matched.append(face)
-                break
-    return matched
-
-
-def prioritize_faces(detections, faces):
-    """Keep people in the object count and return matching faces for emphasis."""
-    matched_faces = filter_faces_inside_people(detections, faces)
-    return detections, matched_faces
-
-
-def draw_detections(img, detections, faces):
+def draw_detections(img, detections):
     annotated = img.copy()
     for detection in detections:
         x1, y1, x2, y2 = detection["box"]
@@ -261,19 +157,6 @@ def draw_detections(img, detections, faces):
             cv2.FONT_HERSHEY_SIMPLEX,
             0.55,
             (120, 240, 164),
-            2,
-            cv2.LINE_AA,
-        )
-    for face in faces:
-        x1, y1, x2, y2 = face["box"]
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), (105, 189, 255), 3)
-        cv2.putText(
-            annotated,
-            "Face",
-            (x1, max(y1 - 8, 18)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
-            (105, 189, 255),
             2,
             cv2.LINE_AA,
         )
@@ -329,13 +212,10 @@ def detect_image(
         raise HTTPException(400, "File khong phai anh JPG/PNG hop le")
     start = time.perf_counter()
     detections = detect(img, confidence_threshold)
-    detections, faces = prioritize_faces(detections, detect_faces(img))
-    annotated = draw_detections(img, detections, faces)
+    annotated = draw_detections(img, detections)
     return {
         "count": len(detections),
         "detections": detections,
-        "faces": faces,
-        "face_count": len(faces),
         "annotated_image_base64": encode_image(annotated),
         "annotated_image_mime": "image/png",
         "width": img.shape[1],
@@ -397,13 +277,11 @@ def detect_video(
                 raise HTTPException(500, "Khong the tao video MP4 ket qua")
             start = time.perf_counter()
             frame_counts = Counter()
-            face_count = 0
             frames_processed = 0
             inference_frames = 0
             max_count = 0
             frame_stride = max(1, round(fps / VIDEO_INFERENCE_FPS))
             detections = []
-            faces = []
             while True:
                 ok, frame = cap.read()
                 if not ok:
@@ -414,12 +292,10 @@ def detect_video(
                     raise HTTPException(422, "Kich thuoc khung hinh video khong dong nhat")
                 if frames_processed % frame_stride == 0:
                     detections = detect(frame, confidence_threshold)
-                    detections, faces = prioritize_faces(detections, detect_faces(frame))
                     frame_counts.update(detection["class_name"] for detection in detections)
-                    face_count += len(faces)
                     max_count = max(max_count, len(detections))
                     inference_frames += 1
-                writer.write(draw_detections(frame, detections, faces))
+                writer.write(draw_detections(frame, detections))
                 frames_processed += 1
             inference_ms = round((time.perf_counter() - start) * 1000)
         finally:
@@ -478,7 +354,6 @@ def detect_video(
             {"class_name": class_name, "count": count}
             for class_name, count in frame_counts.most_common()
         ],
-        "face_count": face_count,
         "max_count": max_count,
         "annotated_video_base64": annotated_video,
         "annotated_video_mime": "video/mp4",

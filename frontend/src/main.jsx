@@ -109,7 +109,7 @@ function App() {
       <header className="hero">
         <div className="eyebrow"><span className="status-dot" /> YOLO · COMPUTER VISION</div>
         <h1>Nhìn thấy nhiều hơn<br /><span>trong từng khung hình.</span></h1>
-        <p>Phát hiện 80 loại đối tượng và ưu tiên làm nổi bật khuôn mặt trong ảnh hoặc video ngắn.</p>
+        <p>Chỉ phát hiện và đếm người trong ảnh hoặc video ngắn.</p>
       </header>
 
       <section className="workspace" aria-label="Tải tệp để nhận diện">
@@ -195,9 +195,9 @@ function App() {
                 <div>
                   <div className="eyebrow">KẾT QUẢ VIDEO</div>
                   <h2>Đã xử lý <span>{result.frames_processed}</span> khung hình</h2>
-                  <p className="face-summary">
+                  <p className="result-summary">
                     Phân tích {result.inference_frames} khung ({result.inference_fps} FPS); khung xen giữa giữ kết quả gần nhất.
-                    {' '}{result.face_count} lượt phát hiện khuôn mặt · tối đa {result.max_count} vật thể/khung phân tích
+                    {' '}Tối đa {result.max_count} người/khung phân tích
                   </p>
                 </div>
                 <div className="timing">
@@ -206,13 +206,6 @@ function App() {
                 </div>
               </div>
               <div className="video-results">
-                {result.face_count > 0 && (
-                  <article className="sample-row face-row">
-                    <span className="sample-time">FACE</span>
-                    <strong>Khuôn mặt</strong>
-                    <span className="face-chip">{result.face_count} lượt qua các khung hình</span>
-                  </article>
-                )}
                 {result.counts.map((entry) => (
                   <article className="sample-row" key={entry.class_name}>
                     <span className="sample-time">OBJ</span>
@@ -220,8 +213,8 @@ function App() {
                     <span className="class-chip">{entry.count} lượt qua các khung hình</span>
                   </article>
                 ))}
-                {!result.counts.length && !result.face_count && (
-                  <p className="muted">Không phát hiện vật thể hoặc khuôn mặt trong video.</p>
+                {!result.counts.length && (
+                  <p className="muted">Không phát hiện người trong video.</p>
                 )}
               </div>
             </>
@@ -231,9 +224,6 @@ function App() {
                 <div>
                   <div className="eyebrow">KẾT QUẢ ẢNH</div>
                   <h2>Phát hiện <span>{result.count}</span> đối tượng</h2>
-                  {result.faces?.length > 0 && (
-                    <p className="face-summary">Ưu tiên: {result.faces.length} khuôn mặt</p>
-                  )}
                 </div>
                 <div className="timing">
                   <strong>{result.inference_ms} ms</strong>
@@ -241,22 +231,15 @@ function App() {
                 </div>
               </div>
               <div className="detection-list">
-                {(result.faces || []).map((face, index) => (
-                  <div className="detection-row face-row" key={`face-${index}`}>
-                    <span className="detection-index">{String(index + 1).padStart(2, '0')}</span>
-                    <strong>Khuôn mặt</strong>
-                    <span className="confidence">Ưu tiên hiển thị</span>
-                  </div>
-                ))}
                 {result.detections.length ? result.detections.map((detection, index) => (
                   <div className="detection-row" key={`${detection.class_id}-${index}`}>
                     <span className="detection-index">
-                      {String(index + (result.faces?.length || 0) + 1).padStart(2, '0')}
+                      {String(index + 1).padStart(2, '0')}
                     </span>
                     <strong>{detection.class_name}</strong>
                     <span className="confidence">{Math.round(detection.conf * 100)}% tin cậy</span>
                   </div>
-                )) : !result.faces?.length && <p className="muted">Không phát hiện đối tượng nào trong ảnh.</p>}
+                )) : <p className="muted">Không phát hiện người trong ảnh.</p>}
               </div>
             </>
           )}
@@ -269,7 +252,7 @@ function App() {
 
       <footer className="page-footer">
         <span>YOLO11n · xử lý trên CPU</span>
-        <span>Khuôn mặt hướng về camera được ưu tiên; tệp phân tích được gửi tới backend.</span>
+        <span>Chỉ nhận diện lớp person; tệp phân tích được gửi tới backend.</span>
       </footer>
     </main>
   )

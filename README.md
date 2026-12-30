@@ -1,6 +1,6 @@
 # YOLO — phát hiện đối tượng
 
-Ứng dụng nhận diện 80 lớp COCO bằng YOLO11n và dùng Haar Cascade để làm nổi bật khuôn mặt hướng gần chính diện. API trả ảnh/video MP4 đã vẽ khung, detections, độ tin cậy, số lượng và thời gian suy luận. Video mặc định chạy nhận diện 2 lần/giây rồi giữ kết quả gần nhất trên các khung xen giữa; ffmpeg xuất H.264/AAC và giữ âm thanh gốc nếu có. Giới hạn video mặc định là 10 giây, 30 FPS và cạnh dài 1920 px. Backend dùng FastAPI + ONNX Runtime trên CPU; giao diện dùng React + Vite.
+Ứng dụng nhận diện **người (lớp `person`)** bằng YOLO11n. API chỉ trả các phát hiện người trong ảnh/video MP4 đã vẽ khung, độ tin cậy, số lượng và thời gian suy luận. Video mặc định chạy nhận diện 2 lần/giây rồi giữ kết quả gần nhất trên các khung xen giữa; ffmpeg xuất H.264/AAC và giữ âm thanh gốc nếu có. Giới hạn video mặc định là 10 giây, 30 FPS và cạnh dài 1920 px. Backend dùng FastAPI + ONNX Runtime trên CPU; giao diện dùng React + Vite.
 
 ## Kiến trúc và đường đi của dữ liệu
 
@@ -8,7 +8,7 @@
 Browser -- HTTP :8080 local / HTTPS :443 Render --> Nginx or Static Site
   |                                                  |
   | multipart/form-data                             | HTTP :8000 (Compose private network)
-  +------------------------------------------------> FastAPI --> YOLO11n ONNX + Haar Cascade
+  +------------------------------------------------> FastAPI --> YOLO11n ONNX (lọc lớp person)
                                                       |
   <-- JSON (detections + annotated media) ------------+
 ```
@@ -68,7 +68,7 @@ pip install -r requirements.txt -r requirements-test.txt
 uvicorn main:app --reload --port 8000
 ```
 
-`export.py` tải weights YOLO11n nếu chưa có và xuất ONNX. Giữ bước export trong `.venv-export` để dependency OpenCV do Ultralytics cài không ghi đè OpenCV runtime của backend. Model được nạp một lần khi backend khởi động. Có thể cấu hình `MODEL_PATH`, `CONFIDENCE_THRESHOLD`, `VIDEO_INFERENCE_FPS`, `MAX_IMAGE_MB`, `MAX_VIDEO_MB`, `MAX_VIDEO_SECONDS`, `MAX_VIDEO_FPS`, `MAX_VIDEO_DIMENSION` và `MAX_VIDEO_RESULT_MB`. Ngưỡng trên giao diện áp dụng trực tiếp cho mọi lớp. Khuôn mặt được vẽ làm nổi bật nhưng không xóa nhãn/người khỏi detections hay số đếm; một phát hiện Haar đơn lẻ cũng được giữ lại. Cài `ffmpeg` trên máy chạy backend để mã hóa video kết quả và ghép lại âm thanh gốc.
+`export.py` tải weights YOLO11n nếu chưa có và xuất ONNX. Giữ bước export trong `.venv-export` để dependency OpenCV do Ultralytics cài không ghi đè OpenCV runtime của backend. Model được nạp một lần khi backend khởi động. Có thể cấu hình `MODEL_PATH`, `CONFIDENCE_THRESHOLD`, `VIDEO_INFERENCE_FPS`, `MAX_IMAGE_MB`, `MAX_VIDEO_MB`, `MAX_VIDEO_SECONDS`, `MAX_VIDEO_FPS`, `MAX_VIDEO_DIMENSION` và `MAX_VIDEO_RESULT_MB`. Ngưỡng trên giao diện chỉ áp dụng cho phát hiện lớp `person`. Cài `ffmpeg` trên máy chạy backend để mã hóa video kết quả và ghép lại âm thanh gốc.
 
 ```bash
 curl -v -F "file=@anh.jpg" -F "confidence_threshold=0.45" http://localhost:8000/api/detect/image
@@ -97,7 +97,7 @@ Từ thư mục `backend`, khi virtualenv đã kích hoạt:
 python -m pytest -q
 ```
 
-Các test bao gồm health, ảnh hợp lệ, validation upload, giữ người và khuôn mặt trong kết quả, ngưỡng tin cậy, lấy mẫu suy luận video và lệnh đóng gói MP4.
+Các test bao gồm health, ảnh hợp lệ, validation upload, lọc phát hiện người, ngưỡng tin cậy, lấy mẫu suy luận video và lệnh đóng gói MP4.
 
 ## 5. Chạy Docker Compose
 
@@ -161,9 +161,9 @@ Trong Wireshark, chọn loopback khi chạy backend/frontend local (`tcp.port ==
 ## API
 
 - `GET /health` — health check.
-- `POST /api/detect/image` — multipart `file` + `confidence_threshold` (0..1). Trả detections, faces, counts, `inference_ms` và `annotated_image_base64` (PNG).
-- `POST /api/detect/video` — multipart `file` + `confidence_threshold` (0..1). Ghi toàn bộ frame MP4 nhưng chỉ chạy model/cascade theo `VIDEO_INFERENCE_FPS` (mặc định 2); các frame khác giữ kết quả gần nhất. Trả `annotated_video_base64` dạng H.264/AAC, âm thanh gốc nếu có, số lượt phát hiện trên frame suy luận, `inference_frames`, `inference_fps`, tổng `frames_processed` và thời gian suy luận.
-- Cả endpoint detect đều giới hạn loại/kích thước đầu vào. Ngưỡng mặc định và giới hạn có thể cấu hình qua environment. Haar Cascade hoạt động tốt nhất với khuôn mặt gần chính diện.
+- `POST /api/detect/image` — multipart `file` + `confidence_threshold` (0..1). Trả các phát hiện lớp `person`, `count`, `inference_ms` và `annotated_image_base64` (PNG).
+- `POST /api/detect/video` — multipart `file` + `confidence_threshold` (0..1). Ghi toàn bộ frame MP4 nhưng chỉ chạy model YOLO theo `VIDEO_INFERENCE_FPS` (mặc định 2); các frame khác giữ kết quả gần nhất. Trả `annotated_video_base64` dạng H.264/AAC, âm thanh gốc nếu có, số lượt phát hiện người trên frame suy luận, `inference_frames`, `inference_fps`, tổng `frames_processed` và thời gian suy luận.
+- Cả endpoint detect đều giới hạn loại/kích thước đầu vào. Chỉ phát hiện lớp `person`; ngưỡng mặc định và các giới hạn có thể cấu hình qua environment.
 
 ## Sử dụng AI
 
